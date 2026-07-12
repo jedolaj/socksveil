@@ -326,7 +326,7 @@ impl WgTunnel {
                 tracing::info!(
                     "poll_loop: to_wg(encrypt)={pkts_to_wg} from_wg(decrypt)={pkts_from_wg}{}",
                     if pkts_to_wg > 0 && pkts_from_wg == 0 {
-                        " ⚠ packets sent but NONE received - WG handshake may have failed"
+                        " ⚠ packets sent but NONE received; WG handshake may have failed"
                     } else {
                         ""
                     }

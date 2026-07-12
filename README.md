@@ -178,6 +178,13 @@ Obfuscation wraps WireGuard traffic to bypass network-level blocking.
 
 Config file: `~/.config/mullvad-proxy/config.toml`
 
+Use a different config file for any command with `--config`:
+
+```sh
+mullvad-proxy --config ./work.toml set country se
+mullvad-proxy --config ./work.toml start
+```
+
 ```toml
 [account]
 account_number = "<account-number>"

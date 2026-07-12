@@ -33,11 +33,19 @@ fn log_path(name: &str) -> Result<std::path::PathBuf> {
     Ok(home_dir()?.join(LOGS_DIR).join(name))
 }
 
-pub fn install() -> Result<()> {
+pub fn install(config_path: Option<&std::path::Path>) -> Result<()> {
     let exe = xml_escape(&std::env::current_exe()?.display().to_string());
     let log_out = xml_escape(&log_path(LOG_OUT)?.display().to_string());
     let log_err = xml_escape(&log_path(LOG_ERR)?.display().to_string());
     let runtime_dir = xml_escape(&crate::ipc::runtime_dir().display().to_string());
+    let config_args = config_path
+        .map(|path| {
+            format!(
+                "        <string>--config</string>\n        <string>{}</string>\n",
+                xml_escape(&path.display().to_string())
+            )
+        })
+        .unwrap_or_default();
     let plist = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -46,9 +54,10 @@ pub fn install() -> Result<()> {
     <key>Label</key>
     <string>{LABEL}</string>
     <key>ProgramArguments</key>
-    <array>
-        <string>{exe}</string>
-        <string>daemon</string>
+        <array>
+            <string>{exe}</string>
+{config_args}
+            <string>daemon</string>
     </array>
     <key>EnvironmentVariables</key>
     <dict>
@@ -68,6 +77,7 @@ pub fn install() -> Result<()> {
     "#,
         log_out = log_out,
         log_err = log_err,
+        config_args = config_args,
         runtime_dir = runtime_dir,
     );
 

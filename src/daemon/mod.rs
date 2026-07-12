@@ -309,7 +309,7 @@ impl Daemon {
                     break;
                 }
                 Some(()) = reconnect_rx.recv() => {
-                    tracing::info!("Reconnect requested - switching tunnel");
+                    tracing::info!("Reconnect requested; switching tunnel");
                     let cached = match crate::relay::RelayList::load_cached() {
                         Ok(cached) => cached,
                         Err(e) => {

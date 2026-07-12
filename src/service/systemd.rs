@@ -12,9 +12,17 @@ fn escape_systemd_path(path: &str) -> String {
     format!("\"{escaped}\"")
 }
 
-pub fn install() -> Result<()> {
+pub fn install(config_path: Option<&std::path::Path>) -> Result<()> {
     let exe = std::env::current_exe()?.display().to_string();
     let exe_escaped = escape_systemd_path(&exe);
+    let config_arg = config_path
+        .map(|path| {
+            format!(
+                " --config {}",
+                escape_systemd_path(&path.display().to_string())
+            )
+        })
+        .unwrap_or_default();
     let unit = format!(
         r#"[Unit]
 Description=Mullvad SOCKS5 Proxy
@@ -23,7 +31,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart={exe_escaped} daemon
+ExecStart={exe_escaped}{config_arg} daemon
 Restart=on-failure
 RestartSec=5
 Environment=MULLVAD_PROXY_RUNTIME_DIR=/run/mullvad-proxy
@@ -37,7 +45,7 @@ ReadWritePaths=/root/.config/mullvad-proxy /root/.cache/mullvad-proxy /run/mullv
 
 [Install]
 WantedBy=multi-user.target
-"#
+        "#
     );
     super::write_text_file(std::path::Path::new(SERVICE_PATH), &unit)
         .with_context(|| format!("Failed to write {SERVICE_PATH}. Run with sudo?"))?;

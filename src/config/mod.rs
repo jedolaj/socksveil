@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn write_private_file(path: &std::path::Path, contents: &[u8]) -> Result<()> {
     #[cfg(unix)]
@@ -185,6 +185,8 @@ pub struct Config {
     pub tunnel: TunnelSettings,
     #[serde(default)]
     pub relay: RelayConfig,
+    #[serde(skip)]
+    path: Option<PathBuf>,
 }
 
 impl Config {
@@ -214,6 +216,22 @@ impl Config {
         Self::config_dir().join("config.toml")
     }
 
+    pub fn load_from(path: &Path) -> Result<Self> {
+        let path = path.to_path_buf();
+        if !path.exists() {
+            return Ok(Self {
+                path: Some(path),
+                ..Self::default()
+            });
+        }
+        let contents = std::fs::read_to_string(&path)
+            .with_context(|| format!("reading {}", path.display()))?;
+        let mut config: Self =
+            toml::from_str(&contents).with_context(|| format!("parsing {}", path.display()))?;
+        config.path = Some(path);
+        Ok(config)
+    }
+
     pub fn cache_dir() -> PathBuf {
         Self::xdg_dir(
             "XDG_CACHE_HOME",
@@ -223,22 +241,15 @@ impl Config {
     }
 
     pub fn load() -> Result<Self> {
-        let path = Self::config_path();
-        if !path.exists() {
-            return Ok(Self::default());
-        }
-        let contents = std::fs::read_to_string(&path)
-            .with_context(|| format!("reading {}", path.display()))?;
-        let config: Self =
-            toml::from_str(&contents).with_context(|| format!("parsing {}", path.display()))?;
-        Ok(config)
+        Self::load_from(&Self::config_path())
     }
 
     pub fn save(&self) -> Result<()> {
-        let dir = Self::config_dir();
-        std::fs::create_dir_all(&dir)
-            .with_context(|| format!("creating config dir {}", dir.display()))?;
-        let path = Self::config_path();
+        let path = self.path.clone().unwrap_or_else(Self::config_path);
+        if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir)
+                .with_context(|| format!("creating config dir {}", dir.display()))?;
+        }
         let contents = toml::to_string_pretty(self).context("serializing config")?;
         write_private_file(&path, contents.as_bytes())
             .with_context(|| format!("writing config to {}", path.display()))?;
@@ -269,6 +280,23 @@ mod tests {
         let serialized = toml::to_string_pretty(&original).expect("serialize");
         let deserialized: Config = toml::from_str(&serialized).expect("deserialize");
         assert_eq!(original, deserialized);
+    }
+
+    #[test]
+    fn custom_path_is_preserved_when_saving() {
+        let path = std::env::temp_dir().join(format!(
+            "mullvad-proxy-config-custom-{}.toml",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+
+        let mut config = Config::load_from(&path).expect("load custom config");
+        config.tunnel.country = "se".to_string();
+        config.save().expect("save custom config");
+
+        let saved = Config::load_from(&path).expect("reload custom config");
+        assert_eq!(saved.tunnel.country, "se");
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

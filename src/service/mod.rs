@@ -6,11 +6,11 @@ pub mod systemd;
 use anyhow::Result;
 use std::path::Path;
 
-pub fn install() -> Result<()> {
+pub fn install(config_path: Option<&Path>) -> Result<()> {
     #[cfg(target_os = "linux")]
-    systemd::install()?;
+    systemd::install(config_path)?;
     #[cfg(target_os = "macos")]
-    launchd::install()?;
+    launchd::install(config_path)?;
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         anyhow::bail!("Service installation not supported on this platform");

@@ -35,31 +35,32 @@ fn main() -> anyhow::Result<()> {
 async fn async_main() -> anyhow::Result<()> {
     let cli = Cli::parse();
 
+    let config_path = cli.config;
     match cli.command {
-        Command::Daemon => run_daemon_command().await?,
-        Command::Start => start_command().await?,
+        Command::Daemon => run_daemon_command(config_path.as_deref()).await?,
+        Command::Start => start_command(config_path.as_deref()).await?,
         Command::Stop => stop_command().await?,
         Command::Status => status_command().await?,
-        Command::Set { setting } => set_command(setting).await?,
+        Command::Set { setting } => set_command(setting, config_path.as_deref()).await?,
         Command::Relay { command } => relay_command(command).await?,
-        Command::Account { command } => account_command(command).await?,
-        Command::InstallService => install_service_command()?,
+        Command::Account { command } => account_command(command, config_path.as_deref()).await?,
+        Command::InstallService => install_service_command(config_path.as_deref())?,
         Command::UninstallService => uninstall_service_command()?,
     }
 
     Ok(())
 }
 
-async fn run_daemon_command() -> anyhow::Result<()> {
+async fn run_daemon_command(config_path: Option<&Path>) -> anyhow::Result<()> {
     init_tracing();
-    let config = Config::load()?;
+    let config = load_config(config_path)?;
     let (daemon, reconnect_rx) = daemon::Daemon::new(config);
     Arc::new(daemon).run(reconnect_rx).await
 }
 
-async fn start_command() -> anyhow::Result<()> {
+async fn start_command(config_path: Option<&Path>) -> anyhow::Result<()> {
     ensure_daemon_not_running().await?;
-    let config = Config::load()?;
+    let config = load_config(config_path)?;
     ensure_proxy_port_free(&config)?;
     ensure_start_prerequisites(&config)?;
 
@@ -69,7 +70,11 @@ async fn start_command() -> anyhow::Result<()> {
     let log_file = std::fs::File::create(&log_path)?;
 
     let exe = std::env::current_exe()?;
-    let child = std::process::Command::new(exe)
+    let mut command = std::process::Command::new(exe);
+    if let Some(path) = config_path {
+        command.arg("--config").arg(path);
+    }
+    let child = command
         .arg("daemon")
         .stdin(std::process::Stdio::null())
         .stdout(log_file.try_clone()?)
@@ -100,7 +105,7 @@ async fn status_command() -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn set_command(setting: SetCommand) -> anyhow::Result<()> {
+async fn set_command(setting: SetCommand, config_path: Option<&Path>) -> anyhow::Result<()> {
     let update: SettingUpdate = setting.into();
     let req = IpcRequest::Set(update.clone());
     let success_message = update.success_message();
@@ -120,13 +125,13 @@ async fn set_command(setting: SetCommand) -> anyhow::Result<()> {
                     }
                 }
             }
-            let mut cfg = Config::load()?;
+            let mut cfg = load_config(config_path)?;
             update.apply(&mut cfg);
             if let Err(message) = tunnel::validate_tunnel_mode_privileges(&cfg.tunnel.tunnel_mode) {
                 println!("Warning: {message}");
             }
             cfg.save()?;
-            println!("Setting saved (daemon not running - will take effect on next start).");
+            println!("Setting saved (daemon not running; it will take effect on next start).");
             return Ok(());
         }
     };
@@ -182,17 +187,20 @@ async fn relay_command(command: RelayCommand) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn account_command(command: AccountCommand) -> anyhow::Result<()> {
+async fn account_command(
+    command: AccountCommand,
+    config_path: Option<&Path>,
+) -> anyhow::Result<()> {
     match command {
-        AccountCommand::Login { number } => account_login_command(number).await?,
-        AccountCommand::Status => account_status_command().await?,
-        AccountCommand::Logout => account_logout_command().await?,
+        AccountCommand::Login { number } => account_login_command(number, config_path).await?,
+        AccountCommand::Status => account_status_command(config_path).await?,
+        AccountCommand::Logout => account_logout_command(config_path).await?,
     }
     Ok(())
 }
 
-async fn account_login_command(number: String) -> anyhow::Result<()> {
-    let mut config = Config::load()?;
+async fn account_login_command(number: String, config_path: Option<&Path>) -> anyhow::Result<()> {
+    let mut config = load_config(config_path)?;
     config.account.account_number = Some(number.clone());
     config.save()?;
 
@@ -217,8 +225,8 @@ async fn account_login_command(number: String) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn account_status_command() -> anyhow::Result<()> {
-    let config = Config::load()?;
+async fn account_status_command(config_path: Option<&Path>) -> anyhow::Result<()> {
+    let config = load_config(config_path)?;
     let Some(num) = config
         .account
         .account_number
@@ -246,8 +254,8 @@ async fn account_status_command() -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn account_logout_command() -> anyhow::Result<()> {
-    let mut config = Config::load()?;
+async fn account_logout_command(config_path: Option<&Path>) -> anyhow::Result<()> {
+    let mut config = load_config(config_path)?;
 
     if let (Some(num), Ok(api), Ok(Some(device))) = (
         config.account.account_number.as_ref(),
@@ -267,12 +275,19 @@ async fn account_logout_command() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn install_service_command() -> anyhow::Result<()> {
-    service::install()
+fn install_service_command(config_path: Option<&Path>) -> anyhow::Result<()> {
+    service::install(config_path)
 }
 
 fn uninstall_service_command() -> anyhow::Result<()> {
     service::uninstall()
+}
+
+fn load_config(path: Option<&Path>) -> anyhow::Result<Config> {
+    match path {
+        Some(path) => Config::load_from(path),
+        None => Config::load(),
+    }
 }
 
 fn init_tracing() {

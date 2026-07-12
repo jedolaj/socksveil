@@ -2,6 +2,7 @@ use crate::config::{ObfuscationMode, TunnelMode};
 use crate::ipc::protocol::SettingUpdate;
 use clap::{Parser, Subcommand};
 use std::net::IpAddr;
+use std::path::PathBuf;
 
 /// Top-level CLI entry point for mullvad-proxy
 #[derive(Parser)]
@@ -11,6 +12,9 @@ use std::net::IpAddr;
     about = "SOCKS5 proxy through Mullvad VPN"
 )]
 pub struct Cli {
+    /// Use this configuration file instead of the default config.toml
+    #[arg(long, global = true, value_name = "PATH")]
+    pub config: Option<PathBuf>,
     #[command(subcommand)]
     pub command: Command,
 }

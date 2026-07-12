@@ -54,7 +54,7 @@ Live connection coverage lives in:
 Those scripts require a real Mullvad account and network access, so they are intentionally **not** run in GitHub Actions. Run them locally before large tunnel or relay changes:
 
 ```sh
-# example - see each script for flags and env vars
+# example: see each script for flags and env vars
 ./tests/relay_selection_test.sh
 ./tests/e2e_connections.sh
 ```

@@ -1,9 +1,30 @@
 # mullvad-proxy
 
-An unofficial SOCKS5 proxy server that routes traffic through [Mullvad VPN](https://mullvad.net) WireGuard tunnels. This project is not affiliated with or endorsed by Mullvad VPN AB.
+mullvad-proxy is an unofficial native SOCKS5 proxy that routes selected app traffic
+through [Mullvad VPN](https://mullvad.net) WireGuard tunnels. It runs without
+Docker or a container stack.
+
+The WireGuard tunnel, SOCKS5 listener, and CLI are provided by one Rust binary.
+Point a browser or app at `127.0.0.1:1080` to send its traffic through the tunnel.
+
+This project is not affiliated with or endorsed by Mullvad VPN AB.
+
+## Why this exists
+
+Other proxy setups often use Docker or a full VPN client just to expose a local
+SOCKS5 port. This project keeps that setup in one native binary. Userspace mode
+does not require root, and only applications configured to use the proxy are routed.
+
+| | |
+|--|--|
+| Runtime | One native binary; no Docker, compose, or Node |
+| Privileges | **Userspace mode needs no root** |
+| Scope | Per-app SOCKS5 only; not a full-system VPN |
+| Tunnel | Built-in WireGuard with obfuscation, multihop, DAITA, PQ |
 
 ## Features
 
+- One binary containing the daemon and CLI; runs directly on Linux and macOS
 - SOCKS5 TCP CONNECT and UDP ASSOCIATE support with domain resolution through the tunnel
 - Userspace, TUN, and platform WireGuard tunnel backends
 - Shadowsocks, UDP-over-TCP, QUIC/MASQUE, and LWO obfuscation
@@ -13,8 +34,9 @@ An unofficial SOCKS5 proxy server that routes traffic through [Mullvad VPN](http
 
 ## Requirements
 
-- Rust 1.95.0+
+- Rust 1.95.0+ to build from source, or a prebuilt release binary
 - A [Mullvad account](https://mullvad.net/account)
+- No Docker or Mullvad desktop app
 
 ## Building
 
@@ -22,7 +44,10 @@ An unofficial SOCKS5 proxy server that routes traffic through [Mullvad VPN](http
 cargo build --release
 ```
 
-The binary is at `target/release/mullvad-proxy`.
+The binary is at `target/release/mullvad-proxy`. Copy it to a directory on
+`PATH` if you want to run it from anywhere.
+
+Prebuilt multi-arch archives (Linux x86_64/arm64, macOS arm64/x86_64) are published on the [Releases](https://github.com/J-O-A-B/mullvad-proxy/releases) page.
 
 ## Quick Start
 
@@ -206,10 +231,17 @@ RUST_LOG=trace mullvad-proxy daemon
 cargo fmt --all -- --check
 cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
+cargo deny check
 ```
 
 The account-backed connection matrix in `tests/e2e_connections.sh` is intentionally
-separate because it requires valid Mullvad credentials and live network access.
+separate because it requires valid Mullvad credentials and live network access, so it
+is not run in CI.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup, coding guidelines, and PR expectations.
+Security reports are covered in [SECURITY.md](SECURITY.md). Release notes live in [CHANGELOG.md](CHANGELOG.md).
 
 ## Architecture
 

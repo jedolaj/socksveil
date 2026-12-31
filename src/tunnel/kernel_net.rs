@@ -18,6 +18,9 @@ fn bind_socket_to_interface<T: std::os::fd::AsRawFd>(
     let interface_name =
         std::ffi::CString::new(interface_name).context("interface name contains a NUL byte")?;
     let fd = socket.as_raw_fd();
+    // Linux binds by device name, so the address family only matters on macOS.
+    #[cfg(target_os = "linux")]
+    let _ = ipv6;
 
     #[cfg(target_os = "linux")]
     let result = unsafe {

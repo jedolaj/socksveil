@@ -7,21 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-31
+
 ### Added
 
-- Renamed the project from `mullvad-proxy` to `socksveil`; the config directory is moved automatically. Reinstall any installed service
-- Obscura falls back to TCP when no relay answers over QUIC
-- Fixed: Obscura commands panicked because no TLS provider was selected
-- Fixed: Obscura tunnels were left on the account after failed connects
-- Fixed: `kernel-wg` could delete an existing interface; long `--config` socket paths on macOS; writes followed symlinks
-- Security: replaced the forked QUIC library with a patched release and updated vulnerable dependencies
-- Obscura VPN as a second provider (`set provider obscura`), using the QUIC WireGuard protocol from obscuravpn-client
-- Project governance docs: `CONTRIBUTING.md`, `SECURITY.md`, and this changelog
-- `cargo-deny` configuration and CI check for advisories, licenses, and crate sources
+- Obscura VPN as a second provider (`set provider obscura`), using the QUIC WireGuard protocol from obscuravpn-client, with TCP fallback
 
 ### Changed
 
-- Some .md stuff
+- Renamed the project from `mullvad-proxy` to `socksveil`; the config directory is moved automatically. Reinstall any installed service
+
+### Fixed
+
+- Tunnels are no longer left on the Obscura account after a failed connect
+- `kernel-wg` no longer deletes an interface it does not own
+- Custom `--config` control socket paths fit within the macOS limit
+- SIGTERM shuts the daemon down cleanly
+
+### Security
+
+- Replaced the forked QUIC library with a patched release and updated vulnerable dependencies
+- Writes made as root no longer follow symlinks
+
+## [0.1.1] - 2026-07-12
+
+### Added
+
+- Project governance docs: `CONTRIBUTING.md`, `SECURITY.md`, and this changelog
+- `cargo-deny` configuration and CI check for advisories, licenses, and crate sources
 
 ## [0.1.0] - 2026-07-12
 

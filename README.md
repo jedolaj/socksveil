@@ -40,7 +40,7 @@ cargo build --release
 
 The binary is `target/release/socksveil`. Put it on `PATH` if you want to run it from anywhere.
 
-Prebuilt archives for Linux x86_64/arm64 and macOS arm64/x86_64 are on the [Releases](https://github.com/jedolaj/mullvad-proxy/releases) page.
+Prebuilt archives for Linux x86_64/arm64 and macOS arm64/x86_64 are on the [Releases](https://github.com/jedolaj/socksveil/releases) page.
 
 ## Mullvad
 

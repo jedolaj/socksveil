@@ -6,7 +6,7 @@ rust-version = "1.95.0"
 license = "GPL-3.0-only"
 description = "SOCKS5 proxy that routes app traffic through Mullvad or Obscura"
 authors = ["jedolaj"]
-repository = "https://github.com/jedolaj/mullvad-proxy"
+repository = "https://github.com/jedolaj/socksveil"
 readme = "README.md"
 publish = false
 

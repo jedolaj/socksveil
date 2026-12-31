@@ -18,6 +18,7 @@ pub struct KernelWgTunnel {
     backend_label: String,
     tunnel_ipv4: Ipv4Addr,
     wg_endpoint: SocketAddr,
+    routing_table: Option<u32>,
     dns_server: Ipv4Addr,
 }
 
@@ -82,6 +83,7 @@ impl KernelWgTunnel {
             peer_endpoint,
             tunnel_ipv4,
             preshared_key.as_ref(),
+            config.interface_name.as_deref(),
         )
         .await?;
 
@@ -89,7 +91,14 @@ impl KernelWgTunnel {
             "Kernel WireGuard interface {iface_name} configured with IP {tunnel_ipv4}/32"
         );
 
-        if let Err(e) = setup_interface_routes(&iface_name, tunnel_ipv4, peer_endpoint).await {
+        if let Err(e) = setup_interface_routes(
+            &iface_name,
+            tunnel_ipv4,
+            peer_endpoint,
+            config.routing_table,
+        )
+        .await
+        {
             tracing::warn!(
                 "Failed to set up routes for {iface_name}: {e}. \
                  Proxy may need manual route configuration."
@@ -108,6 +117,7 @@ impl KernelWgTunnel {
             backend_label,
             tunnel_ipv4,
             wg_endpoint: peer_endpoint,
+            routing_table: config.routing_table,
             dns_server: crate::tunnel::MULLVAD_DNS_SERVER,
         };
 
@@ -124,21 +134,36 @@ impl KernelWgTunnel {
 #[async_trait]
 impl TunnelBackend for KernelWgTunnel {
     async fn tcp_connect(&self, addr: SocketAddr) -> TunnelResult<TunnelStream> {
-        kernel_net::tcp_connect(self.tunnel_ipv4, addr, &self.backend_label)
-            .await
-            .map_err(TunnelError::classify_tcp)
+        kernel_net::tcp_connect(
+            self.tunnel_ipv4,
+            addr,
+            &self.backend_label,
+            Some(&self.iface_name),
+        )
+        .await
+        .map_err(TunnelError::classify_tcp)
     }
 
     async fn udp_bind(&self, local_port: Option<u16>) -> TunnelResult<TunnelUdpSocket> {
-        Ok(kernel_net::udp_bind(self.tunnel_ipv4, local_port, &self.backend_label).await?)
+        Ok(kernel_net::udp_bind(
+            self.tunnel_ipv4,
+            local_port,
+            &self.backend_label,
+            Some(&self.iface_name),
+        )
+        .await?)
     }
 
     async fn dns_resolve(&self, hostname: &str) -> TunnelResult<std::net::IpAddr> {
         let dns_server: SocketAddr = (self.dns_server, 53).into();
-        Ok(
-            kernel_net::dns_resolve(self.tunnel_ipv4, dns_server, hostname, &self.backend_label)
-                .await?,
+        Ok(kernel_net::dns_resolve(
+            self.tunnel_ipv4,
+            dns_server,
+            hostname,
+            &self.backend_label,
+            Some(&self.iface_name),
         )
+        .await?)
     }
 
     async fn disconnect(&self) -> TunnelResult<()> {
@@ -147,8 +172,13 @@ impl TunnelBackend for KernelWgTunnel {
             self.iface_name,
         );
 
-        if let Err(e) =
-            teardown_interface_routes(&self.iface_name, self.tunnel_ipv4, self.wg_endpoint).await
+        if let Err(e) = teardown_interface_routes(
+            &self.iface_name,
+            self.tunnel_ipv4,
+            self.wg_endpoint,
+            self.routing_table,
+        )
+        .await
         {
             tracing::warn!("Failed to tear down routes: {e}");
         }

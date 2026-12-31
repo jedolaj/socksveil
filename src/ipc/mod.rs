@@ -3,12 +3,24 @@ pub mod protocol;
 pub mod server;
 
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
-const SOCKET_NAME: &str = "mullvad-proxy.sock";
-const SYSTEM_RUNTIME_DIR: &str = "/run/mullvad-proxy";
+const SOCKET_NAME: &str = "socksveil.sock";
+const SYSTEM_RUNTIME_DIR: &str = "/run/socksveil";
+
+static RUNTIME_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// Pins the runtime directory for a custom config instance.
+pub fn set_runtime_dir(dir: PathBuf) {
+    let _ = RUNTIME_DIR.set(dir);
+}
 
 pub fn runtime_dir() -> PathBuf {
-    if let Some(runtime_dir) = std::env::var_os("MULLVAD_PROXY_RUNTIME_DIR")
+    if let Some(dir) = RUNTIME_DIR.get() {
+        return dir.clone();
+    }
+
+    if let Some(runtime_dir) = std::env::var_os("SOCKSVEIL_RUNTIME_DIR")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
     {
@@ -21,7 +33,7 @@ pub fn runtime_dir() -> PathBuf {
 
     #[cfg(target_os = "macos")]
     if let Some(cache_dir) = dirs::cache_dir() {
-        return cache_dir.join("mullvad-proxy").join("run");
+        return cache_dir.join("socksveil").join("run");
     }
 
     PathBuf::from(SYSTEM_RUNTIME_DIR)

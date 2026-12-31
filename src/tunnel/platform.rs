@@ -1,28 +1,21 @@
 use anyhow::{Context, Result, bail};
 use std::net::{Ipv4Addr, SocketAddr};
 
-#[cfg(target_os = "linux")]
-const ROUTE_TABLE_ID: &str = "51820";
-
 pub(crate) async fn setup_interface_routes(
     iface_name: &str,
     tunnel_ip: Ipv4Addr,
     wg_endpoint: SocketAddr,
+    routing_table: Option<u32>,
 ) -> Result<()> {
     let endpoint_ip = wg_endpoint.ip();
 
     #[cfg(target_os = "linux")]
     {
+        let table_id = routing_table.unwrap_or(51820).to_string();
         crate::command_util::run_cmd_async(
             "ip",
             &[
-                "route",
-                "add",
-                "default",
-                "dev",
-                iface_name,
-                "table",
-                ROUTE_TABLE_ID,
+                "route", "add", "default", "dev", iface_name, "table", &table_id,
             ],
         )
         .await?;
@@ -34,7 +27,7 @@ pub(crate) async fn setup_interface_routes(
                 "from",
                 &tunnel_ip.to_string(),
                 "table",
-                ROUTE_TABLE_ID,
+                &table_id,
             ],
         )
         .await?;
@@ -48,7 +41,7 @@ pub(crate) async fn setup_interface_routes(
                 "via",
                 &gw,
                 "table",
-                ROUTE_TABLE_ID,
+                &table_id,
             ],
         )
         .await?;
@@ -56,18 +49,9 @@ pub(crate) async fn setup_interface_routes(
 
     #[cfg(target_os = "macos")]
     {
-        crate::command_util::run_cmd_async(
-            "route",
-            &["-n", "add", "-net", "0.0.0.0/1", "-interface", iface_name],
-        )
-        .await?;
-        crate::command_util::run_cmd_async(
-            "route",
-            &["-n", "add", "-net", "128.0.0.0/1", "-interface", iface_name],
-        )
-        .await?;
+        // A leftover host route from an earlier run must not stop the scoped route below.
         let gw = get_default_gateway().await?;
-        crate::command_util::run_cmd_async(
+        crate::command_util::run_cmd_async_ignore_error(
             "route",
             &[
                 "-n",
@@ -78,10 +62,26 @@ pub(crate) async fn setup_interface_routes(
                 &gw,
             ],
         )
+        .await;
+        // Sockets bound to the tunnel need a default route scoped to it. The system
+        // default route is untouched, and this one disappears with the interface.
+        crate::command_util::run_cmd_async(
+            "route",
+            &[
+                "-n",
+                "add",
+                "-inet",
+                "default",
+                "-ifscope",
+                iface_name,
+                "-interface",
+                iface_name,
+            ],
+        )
         .await?;
     }
 
-    let _ = (iface_name, tunnel_ip, endpoint_ip);
+    let _ = (iface_name, tunnel_ip, endpoint_ip, routing_table);
     Ok(())
 }
 
@@ -89,11 +89,13 @@ pub(crate) async fn teardown_interface_routes(
     iface_name: &str,
     tunnel_ip: Ipv4Addr,
     wg_endpoint: SocketAddr,
+    routing_table: Option<u32>,
 ) -> Result<()> {
     let endpoint_ip = wg_endpoint.ip();
 
     #[cfg(target_os = "linux")]
     {
+        let table_id = routing_table.unwrap_or(51820).to_string();
         crate::command_util::run_cmd_async_ignore_error(
             "ip",
             &[
@@ -102,13 +104,13 @@ pub(crate) async fn teardown_interface_routes(
                 "from",
                 &tunnel_ip.to_string(),
                 "table",
-                ROUTE_TABLE_ID,
+                &table_id,
             ],
         )
         .await;
         crate::command_util::run_cmd_async_ignore_error(
             "ip",
-            &["route", "flush", "table", ROUTE_TABLE_ID],
+            &["route", "flush", "table", &table_id],
         )
         .await;
     }
@@ -117,36 +119,12 @@ pub(crate) async fn teardown_interface_routes(
     {
         crate::command_util::run_cmd_async_ignore_error(
             "route",
-            &[
-                "-n",
-                "delete",
-                "-net",
-                "0.0.0.0/1",
-                "-interface",
-                iface_name,
-            ],
-        )
-        .await;
-        crate::command_util::run_cmd_async_ignore_error(
-            "route",
-            &[
-                "-n",
-                "delete",
-                "-net",
-                "128.0.0.0/1",
-                "-interface",
-                iface_name,
-            ],
-        )
-        .await;
-        crate::command_util::run_cmd_async_ignore_error(
-            "route",
             &["-n", "delete", "-host", &endpoint_ip.to_string()],
         )
         .await;
     }
 
-    let _ = (iface_name, tunnel_ip, endpoint_ip);
+    let _ = (iface_name, tunnel_ip, endpoint_ip, routing_table);
     Ok(())
 }
 

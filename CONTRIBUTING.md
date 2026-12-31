@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for your interest in improving mullvad-proxy. This project is an unofficial SOCKS5 proxy over Mullvad WireGuard tunnels and is not affiliated with Mullvad VPN AB.
+Thanks for your interest in improving socksveil. This project is an unofficial SOCKS5 proxy over Mullvad WireGuard tunnels and Obscura QUIC WireGuard tunnels. It is not affiliated with Mullvad VPN AB or Sovereign Engineering.
 
 ## Development setup
 
@@ -29,7 +29,8 @@ cargo deny check
 | `src/proxy/` | SOCKS5 TCP/UDP handling |
 | `src/tunnel/` | Tunnel backends (userspace, TUN, kernel-wg) |
 | `src/relay/` | Relay list, selection, fallbacks |
-| `src/account/` | Account/device credentials |
+| `src/account/` | Mullvad account and device credentials |
+| `src/obscura/` | Obscura API, QUIC WireGuard session, and TUN device |
 | `src/ipc/` | Local control socket protocol |
 | `src/service/` | launchd / systemd integration |
 | `tests/` | Manual account-backed e2e scripts |

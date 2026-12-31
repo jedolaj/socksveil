@@ -1,10 +1,10 @@
 use anyhow::Result;
 
-const LABEL: &str = "com.mullvad-proxy";
+const LABEL: &str = "com.socksveil";
 const LAUNCH_AGENTS_DIR: &str = "Library/LaunchAgents";
 const LOGS_DIR: &str = "Library/Logs";
-const LOG_OUT: &str = "mullvad-proxy.log";
-const LOG_ERR: &str = "mullvad-proxy.err";
+const LOG_OUT: &str = "socksveil.log";
+const LOG_ERR: &str = "socksveil.err";
 
 fn xml_escape(s: &str) -> String {
     s.chars()
@@ -61,7 +61,7 @@ pub fn install(config_path: Option<&std::path::Path>) -> Result<()> {
     </array>
     <key>EnvironmentVariables</key>
     <dict>
-        <key>MULLVAD_PROXY_RUNTIME_DIR</key>
+        <key>SOCKSVEIL_RUNTIME_DIR</key>
         <string>{runtime_dir}</string>
     </dict>
     <key>KeepAlive</key>
@@ -86,7 +86,7 @@ pub fn install(config_path: Option<&std::path::Path>) -> Result<()> {
     let path_str = path.to_string_lossy().to_string();
     crate::command_util::run_cmd("launchctl", &["load", "-w", &path_str])?;
     println!("Service installed and started.");
-    println!("  Logs: tail -f ~/Library/Logs/mullvad-proxy.log");
+    println!("  Logs: tail -f ~/Library/Logs/socksveil.log");
     Ok(())
 }
 

@@ -45,6 +45,10 @@ pub trait TunnelBackend: Send + Sync {
     async fn tcp_connect(&self, addr: SocketAddr) -> TunnelResult<TunnelStream>;
     async fn udp_bind(&self, local_port: Option<u16>) -> TunnelResult<TunnelUdpSocket>;
     async fn dns_resolve(&self, hostname: &str) -> TunnelResult<IpAddr>;
+    /// False once the backend knows its data path has stopped.
+    fn is_alive(&self) -> bool {
+        true
+    }
     async fn health_check(&self) -> TunnelResult<()> {
         self.dns_resolve("mullvad.net").await.map(|_| ())
     }

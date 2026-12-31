@@ -1,4 +1,4 @@
-# cargo-deny configuration for mullvad-proxy
+# cargo-deny configuration for socksveil
 # https://embarkstudios.github.io/cargo-deny/
 
 [graph]
@@ -11,6 +11,8 @@ yanked = "warn"
 # Transitive unmaintained crates pulled in by Mullvad/gotatun with no safe upgrade path.
 # Revisit when upstream switches away from these.
 ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "chrono via mullvad-api and mullvad-types; unmaintained, not a vulnerability" },
+    { id = "RUSTSEC-2026-0663", reason = "gotatun 0.7 via mullvad-masque-proxy; the bug is Windows-only and we ship Linux and macOS" },
     { id = "RUSTSEC-2025-0141", reason = "bincode via maybenot/gotatun; no safe upgrade" },
     { id = "RUSTSEC-2026-0168", reason = "pqcrypto-hqc via talpid-tunnel-config-client; no safe upgrade" },
     { id = "RUSTSEC-2026-0163", reason = "pqcrypto-internals via talpid-tunnel-config-client; no safe upgrade" },
@@ -39,7 +41,9 @@ allow = [
     "WTFPL",
 ]
 
-exceptions = []
+exceptions = [
+    { allow = ["GPL-3.0-only WITH GPL-3.0-linking-source-exception"], crate = "obscuravpn-api" },
+]
 
 [[licenses.clarify]]
 name = "ring"
@@ -65,4 +69,12 @@ allow-git = [
     "https://github.com/mullvad/mullvadvpn-app.git",
     "https://github.com/mullvad/gotatun.git",
     "https://github.com/mullvad/udp-over-tcp",
+    "https://github.com/Sovereign-Engineering/obscuravpn-api.git",
+    "https://github.com/Sovereign-Engineering/obscuravpn-api",
+    "https://github.com/Sovereign-Engineering/boringtun.git",
+    "https://github.com/Sovereign-Engineering/boringtun",
+    "https://github.com/Sovereign-Engineering/reqwest",
+    "https://github.com/Sovereign-Engineering/hyper-util",
+    # Pulled in by neptun, the WireGuard library Obscura uses.
+    "https://github.com/NordSecurity/rust-dispatch.git",
 ]

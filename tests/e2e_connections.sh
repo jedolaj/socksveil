@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Enhanced E2E connection tests for all mullvad-proxy modes.
+# Enhanced E2E connection tests for all socksveil modes.
 #
 # Uses Sweden (se) as primary country - has DAITA, LWO, QUIC support.
 # Tests various multihop entry points and city-specific connections.
@@ -19,10 +19,10 @@
 
 set -euo pipefail
 
-BIN="./target/release/mullvad-proxy"
+BIN="./target/release/socksveil"
 CURL_TIMEOUT=15
 DAEMON_WAIT=14  # seconds to wait for handshake + probe
-LOG_LEVEL="mullvad_proxy=info,gotatun=info"
+LOG_LEVEL="socksveil=info,gotatun=info"
 
 PASS=0
 FAIL=0
@@ -130,7 +130,7 @@ run_test() {
 # --- test definitions ------------------------------------------------------
 
 echo "╔══════════════════════════════════════════════════════════════╗"
-echo "║        mullvad-proxy E2E connection test suite              ║"
+echo "║        socksveil E2E connection test suite              ║"
 echo "╚══════════════════════════════════════════════════════════════╝"
 echo ""
 echo "Binary: $BIN"

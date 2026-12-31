@@ -105,6 +105,7 @@ pub(crate) struct WgSmoltcpDevice {
     pub(crate) rx_queue: VecDeque<Vec<u8>>,
     pub(crate) tx_queue: VecDeque<Vec<u8>>,
     pub(crate) pool: Arc<PacketPool>,
+    pub(crate) mtu: u16,
 }
 
 pub(crate) struct WgRxToken {
@@ -155,7 +156,7 @@ impl smoltcp::phy::Device for WgSmoltcpDevice {
     fn capabilities(&self) -> smoltcp::phy::DeviceCapabilities {
         let mut caps = smoltcp::phy::DeviceCapabilities::default();
         caps.medium = smoltcp::phy::Medium::Ip;
-        caps.max_transmission_unit = 1420;
+        caps.max_transmission_unit = usize::from(self.mtu);
         caps
     }
 }

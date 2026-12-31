@@ -1,15 +1,15 @@
-use crate::config::{ObfuscationMode, TunnelMode};
+use crate::config::{ObfuscationMode, Provider, TunnelMode};
 use crate::ipc::protocol::SettingUpdate;
 use clap::{Parser, Subcommand};
 use std::net::IpAddr;
 use std::path::PathBuf;
 
-/// Top-level CLI entry point for mullvad-proxy
+/// Top-level CLI entry point for socksveil
 #[derive(Parser)]
 #[command(
-    name = "mullvad-proxy",
+    name = "socksveil",
     version,
-    about = "SOCKS5 proxy through Mullvad VPN"
+    about = "SOCKS5 proxy through Mullvad or Obscura"
 )]
 pub struct Cli {
     /// Use this configuration file instead of the default config.toml
@@ -38,7 +38,7 @@ pub enum Command {
         #[command(subcommand)]
         command: RelayCommand,
     },
-    /// Manage Mullvad account
+    /// Manage the account for the selected provider
     Account {
         #[command(subcommand)]
         command: AccountCommand,
@@ -104,6 +104,31 @@ pub enum SetCommand {
         /// Which tunnel backend to use
         mode: TunnelMode,
     },
+    /// Set the TUN or kernel WireGuard interface name (`auto` restores the default)
+    InterfaceName {
+        /// Interface name, or `auto`
+        #[arg(value_parser = parse_interface_name)]
+        name: String,
+    },
+    /// Choose which VPN carries proxy traffic
+    Provider {
+        /// `mullvad` or `obscura`
+        provider: Provider,
+    },
+}
+
+fn parse_interface_name(name: &str) -> Result<String, String> {
+    let valid = !name.is_empty()
+        && name.len() <= 15
+        && !name.starts_with('-')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if valid {
+        Ok(name.to_string())
+    } else {
+        Err("use 1-15 letters, digits, '-' or '_', not starting with '-'".to_string())
+    }
 }
 
 impl From<SetCommand> for SettingUpdate {
@@ -119,6 +144,10 @@ impl From<SetCommand> for SettingUpdate {
             SetCommand::Obfuscation { mode } => SettingUpdate::Obfuscation(mode),
             SetCommand::QuantumResistant { state } => SettingUpdate::QuantumResistant(state),
             SetCommand::TunnelMode { mode } => SettingUpdate::TunnelMode(mode),
+            SetCommand::InterfaceName { name } => {
+                SettingUpdate::InterfaceName((name != "auto").then_some(name))
+            }
+            SetCommand::Provider { provider } => SettingUpdate::Provider(provider),
         }
     }
 }
@@ -132,16 +161,16 @@ pub enum RelayCommand {
         #[arg(long)]
         country: Option<String>,
     },
-    /// Fetch the latest relay list from Mullvad servers
+    /// Fetch the latest relay or exit list
     Update,
 }
 
-/// Mullvad account management commands
+/// Account management for the selected provider
 #[derive(Subcommand, Debug)]
 pub enum AccountCommand {
-    /// Log in with a Mullvad account number
+    /// Log in with a Mullvad or Obscura account number
     Login {
-        /// Your Mullvad account number
+        /// Account number for the provider selected with `set provider`
         number: String,
     },
     /// Show current account status and expiry

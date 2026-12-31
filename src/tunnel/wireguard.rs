@@ -11,7 +11,7 @@ mod virtual_socket;
 
 use anyhow::{Context, Result};
 use std::collections::VecDeque;
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -34,6 +34,7 @@ pub struct WgTunnel {
     connected: Arc<AtomicBool>,
     stacks: Arc<ShardedStack>,
     dns_cache: dashmap::DashMap<String, (std::net::IpAddr, std::time::Instant)>,
+    dns_server: Ipv4Addr,
     _device: tokio::sync::Mutex<
         Option<
             gotatun::device::Device<(
@@ -46,6 +47,15 @@ pub struct WgTunnel {
     poll_tasks: tokio::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>,
     router_task: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     obfuscator_task: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
+}
+
+struct SpawnedUserspace {
+    stacks: Arc<ShardedStack>,
+    poll_tasks: Vec<tokio::task::JoinHandle<()>>,
+    router_task: tokio::task::JoinHandle<()>,
+    pool: Arc<PacketPool>,
+    ingress: tokio::sync::mpsc::Sender<Vec<u8>>,
+    egress: tokio::sync::mpsc::Receiver<Vec<u8>>,
 }
 
 impl WgTunnel {
@@ -70,20 +80,22 @@ impl WgTunnel {
             tunnel_ipv4,
         } = wg_bootstrap::prepare_gotatun_bootstrap(&config).await?;
 
-        let packet_pool = Arc::new(PacketPool::new(1500, 4096));
-
-        let (from_wg_tx, mut from_wg_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(16384);
-        let (to_wg_tx, to_wg_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(16384);
-
+        let connected = Arc::new(AtomicBool::new(true));
+        let network = spawn_userspace_network(
+            tunnel_ipv4,
+            crate::tunnel::MULLVAD_DNS_SERVER,
+            crate::tunnel::WIREGUARD_TUNNEL_MTU,
+            connected.clone(),
+        )?;
         let mtu = gotatun::tun::MtuWatcher::new(crate::tunnel::WIREGUARD_TUNNEL_MTU);
         let ip_send = ChannelIpSend {
-            tx: from_wg_tx,
-            pool: packet_pool.clone(),
+            tx: network.ingress,
+            pool: network.pool.clone(),
         };
         let ip_recv = ChannelIpRecv {
-            rx: to_wg_rx,
-            mtu: mtu.clone(),
-            pool: packet_pool.clone(),
+            rx: network.egress,
+            mtu,
+            pool: network.pool,
         };
 
         tracing::debug!(
@@ -107,93 +119,6 @@ impl WgTunnel {
             .await
             .context("Failed to build gotatun device")?;
 
-        let mut shard_stacks = Vec::with_capacity(NUM_SHARDS);
-        let mut poll_tasks = Vec::with_capacity(NUM_SHARDS);
-        let mut shard_txs: Vec<tokio::sync::mpsc::Sender<Vec<u8>>> = Vec::with_capacity(NUM_SHARDS);
-
-        let connected = Arc::new(AtomicBool::new(true));
-
-        for shard_idx in 0..NUM_SHARDS {
-            let mut smoltcp_device = WgSmoltcpDevice {
-                rx_queue: VecDeque::new(),
-                tx_queue: VecDeque::new(),
-                pool: packet_pool.clone(),
-            };
-
-            let smoltcp_config = smoltcp::iface::Config::new(smoltcp::wire::HardwareAddress::Ip);
-            let mut iface =
-                smoltcp::iface::Interface::new(smoltcp_config, &mut smoltcp_device, smoltcp_now());
-
-            iface.update_ip_addrs(|ip_addrs| {
-                let _ = ip_addrs.push(smoltcp::wire::IpCidr::new(
-                    smoltcp::wire::IpAddress::Ipv4(tunnel_ipv4),
-                    32,
-                ));
-            });
-            if iface
-                .ip_addrs()
-                .iter()
-                .all(|cidr| cidr.address() != smoltcp::wire::IpAddress::Ipv4(tunnel_ipv4))
-            {
-                anyhow::bail!("failed to add tunnel IPv4 {tunnel_ipv4} to smoltcp interface");
-            }
-
-            if iface
-                .routes_mut()
-                .add_default_ipv4_route(crate::tunnel::MULLVAD_DNS_SERVER)
-                .is_err()
-            {
-                anyhow::bail!(
-                    "failed to configure default IPv4 route via {}",
-                    crate::tunnel::MULLVAD_DNS_SERVER
-                );
-            }
-
-            let sockets = smoltcp::iface::SocketSet::new(vec![]);
-
-            let stack = Arc::new(VirtualStack {
-                state: Mutex::new(StackState {
-                    device: smoltcp_device,
-                    iface,
-                    sockets,
-                    pending_close: Vec::new(),
-                }),
-                notify: Notify::new(),
-                lock_waiters: std::sync::Mutex::new(Vec::new()),
-                pending_close_queue: crossbeam_queue::SegQueue::new(),
-            });
-
-            let (shard_tx, mut shard_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(4096);
-            shard_txs.push(shard_tx);
-
-            let poll_stack = stack.clone();
-            let poll_connected = connected.clone();
-            let poll_to_wg_tx = to_wg_tx.clone();
-            let poll_task = tokio::spawn(async move {
-                Self::poll_loop(poll_stack, poll_connected, &mut shard_rx, poll_to_wg_tx).await;
-            });
-
-            tracing::debug!("Shard {shard_idx}: smoltcp interface ready, poll_loop spawned");
-            shard_stacks.push(stack);
-            poll_tasks.push(poll_task);
-        }
-
-        let stacks = Arc::new(ShardedStack::new(shard_stacks));
-
-        let router_stacks = stacks.clone();
-        let router_task = tokio::spawn(async move {
-            while let Some(pkt) = from_wg_rx.recv().await {
-                let shard_idx = match parse_dst_port(&pkt) {
-                    Some(port) => router_stacks.shard_for_port(port).unwrap_or(0),
-                    None => 0,
-                };
-                if shard_txs[shard_idx].send(pkt).await.is_err() {
-                    break;
-                }
-            }
-            tracing::debug!("Packet router task exited");
-        });
-
         tracing::info!(
             "WireGuard tunnel setup complete to {} via {} with IP {} [obfuscation={effective_mode}, pq={}, shards={NUM_SHARDS}]",
             config.peer_endpoint,
@@ -204,11 +129,12 @@ impl WgTunnel {
 
         let tunnel = Self {
             connected,
-            stacks,
+            stacks: network.stacks,
             dns_cache: dashmap::DashMap::new(),
+            dns_server: crate::tunnel::MULLVAD_DNS_SERVER,
             _device: tokio::sync::Mutex::new(Some(device)),
-            poll_tasks: tokio::sync::Mutex::new(poll_tasks),
-            router_task: tokio::sync::Mutex::new(Some(router_task)),
+            poll_tasks: tokio::sync::Mutex::new(network.poll_tasks),
+            router_task: tokio::sync::Mutex::new(Some(network.router_task)),
             obfuscator_task: tokio::sync::Mutex::new(obfuscator_task),
         };
 
@@ -510,15 +436,14 @@ impl WgTunnel {
     pub(crate) async fn dns_probe(&self, hostname: &str) -> Result<std::net::IpAddr> {
         tracing::debug!(
             "dns_resolve: resolving {hostname} via tunnel DNS ({})",
-            crate::tunnel::MULLVAD_DNS_SERVER
+            self.dns_server
         );
 
         let query_id: u16 = rand::random();
         let query = build_dns_query(query_id, hostname).context("invalid DNS hostname")?;
 
         let shard_idx = 0;
-        let dns_server =
-            SocketAddr::new(std::net::IpAddr::V4(crate::tunnel::MULLVAD_DNS_SERVER), 53);
+        let dns_server = SocketAddr::new(std::net::IpAddr::V4(self.dns_server), 53);
         let udp_socket = self
             .create_udp_socket_on_shard(shard_idx, None, 2048)
             .await?;
@@ -583,4 +508,101 @@ impl WgTunnel {
         tracing::info!("WireGuard tunnel disconnected");
         Ok(())
     }
+}
+
+fn spawn_userspace_network(
+    tunnel_ipv4: Ipv4Addr,
+    gateway: Ipv4Addr,
+    mtu: u16,
+    connected: Arc<AtomicBool>,
+) -> Result<SpawnedUserspace> {
+    let packet_pool = Arc::new(PacketPool::new(1500, 4096));
+    let (from_wg_tx, mut from_wg_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(16384);
+    let (to_wg_tx, to_wg_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(16384);
+
+    let mut shard_stacks = Vec::with_capacity(NUM_SHARDS);
+    let mut poll_tasks = Vec::with_capacity(NUM_SHARDS);
+    let mut shard_txs: Vec<tokio::sync::mpsc::Sender<Vec<u8>>> = Vec::with_capacity(NUM_SHARDS);
+
+    for shard_idx in 0..NUM_SHARDS {
+        let mut smoltcp_device = WgSmoltcpDevice {
+            rx_queue: VecDeque::new(),
+            tx_queue: VecDeque::new(),
+            pool: packet_pool.clone(),
+            mtu,
+        };
+
+        let smoltcp_config = smoltcp::iface::Config::new(smoltcp::wire::HardwareAddress::Ip);
+        let mut iface =
+            smoltcp::iface::Interface::new(smoltcp_config, &mut smoltcp_device, smoltcp_now());
+
+        iface.update_ip_addrs(|ip_addrs| {
+            let _ = ip_addrs.push(smoltcp::wire::IpCidr::new(
+                smoltcp::wire::IpAddress::Ipv4(tunnel_ipv4),
+                32,
+            ));
+        });
+        if iface
+            .ip_addrs()
+            .iter()
+            .all(|cidr| cidr.address() != smoltcp::wire::IpAddress::Ipv4(tunnel_ipv4))
+        {
+            anyhow::bail!("failed to add tunnel IPv4 {tunnel_ipv4} to smoltcp interface");
+        }
+
+        if iface.routes_mut().add_default_ipv4_route(gateway).is_err() {
+            anyhow::bail!("failed to configure default IPv4 route via {gateway}");
+        }
+
+        let sockets = smoltcp::iface::SocketSet::new(vec![]);
+        let stack = Arc::new(VirtualStack {
+            state: Mutex::new(StackState {
+                device: smoltcp_device,
+                iface,
+                sockets,
+                pending_close: Vec::new(),
+            }),
+            notify: Notify::new(),
+            lock_waiters: std::sync::Mutex::new(Vec::new()),
+            pending_close_queue: crossbeam_queue::SegQueue::new(),
+        });
+
+        let (shard_tx, mut shard_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(4096);
+        shard_txs.push(shard_tx);
+
+        let poll_stack = stack.clone();
+        let poll_connected = connected.clone();
+        let poll_to_wg_tx = to_wg_tx.clone();
+        let poll_task = tokio::spawn(async move {
+            WgTunnel::poll_loop(poll_stack, poll_connected, &mut shard_rx, poll_to_wg_tx).await;
+        });
+
+        tracing::debug!("Shard {shard_idx}: smoltcp interface ready, poll_loop spawned");
+        shard_stacks.push(stack);
+        poll_tasks.push(poll_task);
+    }
+
+    let stacks = Arc::new(ShardedStack::new(shard_stacks));
+    let router_stacks = stacks.clone();
+    let router_task = tokio::spawn(async move {
+        while let Some(pkt) = from_wg_rx.recv().await {
+            let shard_idx = match parse_dst_port(&pkt) {
+                Some(port) => router_stacks.shard_for_port(port).unwrap_or(0),
+                None => 0,
+            };
+            if shard_txs[shard_idx].send(pkt).await.is_err() {
+                break;
+            }
+        }
+        tracing::debug!("Packet router task exited");
+    });
+
+    Ok(SpawnedUserspace {
+        stacks,
+        poll_tasks,
+        router_task,
+        pool: packet_pool,
+        ingress: from_wg_tx,
+        egress: to_wg_rx,
+    })
 }

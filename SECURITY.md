@@ -6,7 +6,7 @@ Security fixes are applied on a best-effort basis to the latest release on `main
 
 ## Scope and threat model
 
-mullvad-proxy is a **local SOCKS5 proxy** that tunnels selected application traffic through Mullvad WireGuard relays. It is not a full-system VPN client.
+socksveil is a **local SOCKS5 proxy** that tunnels selected application traffic through Mullvad WireGuard relays. It is not a full-system VPN client.
 
 Important implications:
 
@@ -26,7 +26,7 @@ Please **do not** open a public GitHub issue for security problems.
 Prefer one of:
 
 1. **GitHub Security Advisories** on this repository (private vulnerability report), if available
-2. Contact the maintainer through the contact method listed on the GitHub profile for [J-O-A-B](https://github.com/J-O-A-B)
+2. Contact the maintainer through the contact method listed on the GitHub profile for [jedolaj](https://github.com/jedolaj)
 
 Include:
 

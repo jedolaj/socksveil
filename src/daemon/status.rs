@@ -1,5 +1,5 @@
 use super::{Daemon, state::TunnelState};
-use crate::config::Config;
+use crate::config::{Config, Provider, TunnelMode};
 use crate::ipc::protocol::{ConnectedInfo, ConnectionState, StatusInfo};
 use chrono::Utc;
 
@@ -14,7 +14,12 @@ impl Daemon {
             multihop_enabled: config.tunnel.multihop,
             obfuscation: config.tunnel.obfuscation.clone(),
             quantum_resistant: config.tunnel.quantum_resistant,
-            tunnel_mode: config.tunnel.tunnel_mode.clone(),
+            tunnel_mode: if config.provider == Provider::Obscura {
+                TunnelMode::Tun
+            } else {
+                config.tunnel.tunnel_mode.clone()
+            },
+            provider: config.provider.clone(),
         }
     }
 

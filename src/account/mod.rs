@@ -18,12 +18,12 @@ pub struct DeviceData {
 }
 
 impl DeviceData {
-    fn path() -> PathBuf {
-        Config::config_dir().join("device.json")
+    fn path(config: &Config) -> PathBuf {
+        config.device_path()
     }
 
-    pub fn load() -> Result<Option<Self>> {
-        let path = Self::path();
+    pub fn load(config: &Config) -> Result<Option<Self>> {
+        let path = Self::path(config);
         if !path.exists() {
             return Ok(None);
         }
@@ -34,36 +34,19 @@ impl DeviceData {
         Ok(Some(data))
     }
 
-    pub fn save(&self) -> Result<()> {
-        let path = Self::path();
+    pub fn save(&self, config: &Config) -> Result<()> {
+        let path = Self::path(config);
         let parent = path
             .parent()
             .context("device data path has no parent directory")?;
         std::fs::create_dir_all(parent)?;
         let contents = serde_json::to_vec_pretty(self)?;
-        #[cfg(unix)]
-        {
-            use std::io::Write;
-            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-
-            let mut file = std::fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .mode(0o600)
-                .open(&path)?;
-            file.write_all(&contents)?;
-            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-        }
-        #[cfg(not(unix))]
-        {
-            std::fs::write(&path, contents)?;
-        }
+        crate::config::write_private_file(&path, &contents)?;
         Ok(())
     }
 
-    pub fn delete() -> Result<()> {
-        let path = Self::path();
+    pub fn delete(config: &Config) -> Result<()> {
+        let path = Self::path(config);
         if path.exists() {
             std::fs::remove_file(path)?;
         }
@@ -120,6 +103,7 @@ pub async fn check_account(
 pub async fn register_device(
     handle: &mullvad_api::rest::MullvadRestHandle,
     account_number: &str,
+    config: &Config,
 ) -> Result<DeviceData> {
     let private_key = PrivateKey::new_from_random();
     let public_key = private_key.public_key();
@@ -131,7 +115,9 @@ pub async fn register_device(
 
     let device_data = DeviceData::from_registration(device, addresses, private_key);
 
-    device_data.save().context("Failed to save device data")?;
+    device_data
+        .save(config)
+        .context("Failed to save device data")?;
     Ok(device_data)
 }
 
@@ -159,8 +145,9 @@ pub async fn list_devices(
 async fn load_verified_device(
     handle: &mullvad_api::rest::MullvadRestHandle,
     account_number: &str,
+    config: &Config,
 ) -> Result<Option<DeviceData>> {
-    let Some(device) = DeviceData::load()? else {
+    let Some(device) = DeviceData::load(config)? else {
         return Ok(None);
     };
 
@@ -180,7 +167,7 @@ async fn load_verified_device(
             if code == mullvad_api::DEVICE_NOT_FOUND =>
         {
             tracing::warn!("Stored device was removed from the account. Re-registering...");
-            DeviceData::delete()?;
+            DeviceData::delete(config)?;
             Ok(None)
         }
         Err(error) => Err(error).context("Failed to verify stored device"),
@@ -190,9 +177,10 @@ async fn load_verified_device(
 async fn register_fresh_device(
     handle: &mullvad_api::rest::MullvadRestHandle,
     account_number: &str,
+    config: &Config,
 ) -> Result<DeviceData> {
     tracing::info!("Registering new device with Mullvad API...");
-    let device = register_device(handle, account_number).await?;
+    let device = register_device(handle, account_number, config).await?;
     tracing::info!(
         "Device registered: {} ({})",
         device.device_name,
@@ -204,6 +192,7 @@ async fn register_fresh_device(
 async fn fetch_existing_device_from_account(
     handle: &mullvad_api::rest::MullvadRestHandle,
     account_number: &str,
+    config: &Config,
 ) -> Result<Option<DeviceData>> {
     let devices = list_devices(handle, account_number).await?;
 
@@ -219,7 +208,7 @@ async fn fetch_existing_device_from_account(
         existing_device.id
     );
 
-    if let Some(local_device) = DeviceData::load()? {
+    if let Some(local_device) = DeviceData::load(config)? {
         if local_device.device_id == existing_device.id {
             tracing::info!("Local keys match existing device - using them");
             return Ok(Some(local_device));
@@ -243,12 +232,14 @@ async fn fetch_existing_device_from_account(
 pub async fn ensure_device(
     handle: &mullvad_api::rest::MullvadRestHandle,
     account_number: &str,
+    config: &Config,
 ) -> Result<DeviceData> {
-    if let Some(device) = load_verified_device(handle, account_number).await? {
+    if let Some(device) = load_verified_device(handle, account_number, config).await? {
         return Ok(device);
     }
-    if let Some(device) = fetch_existing_device_from_account(handle, account_number).await? {
+    if let Some(device) = fetch_existing_device_from_account(handle, account_number, config).await?
+    {
         return Ok(device);
     }
-    register_fresh_device(handle, account_number).await
+    register_fresh_device(handle, account_number, config).await
 }

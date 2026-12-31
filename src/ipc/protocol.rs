@@ -1,4 +1,4 @@
-use crate::config::{Config, ObfuscationMode, TunnelMode};
+use crate::config::{Config, ObfuscationMode, Provider, TunnelMode};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::net::IpAddr;
@@ -15,14 +15,29 @@ pub enum SettingUpdate {
     Obfuscation(ObfuscationMode),
     QuantumResistant(bool),
     TunnelMode(TunnelMode),
+    InterfaceName(Option<String>),
+    Provider(Provider),
 }
 
 impl SettingUpdate {
     fn effect(&self) -> SettingEffect {
         match self {
-            Self::Port(_) | Self::Bind(_) => SettingEffect::ListenerOnly,
+            Self::Port(_) | Self::Bind(_) | Self::Provider(_) => SettingEffect::NextStart,
             _ => SettingEffect::TunnelReconnect,
         }
+    }
+
+    /// Settings Obscura has no equivalent for.
+    pub fn is_mullvad_only(&self) -> bool {
+        matches!(
+            self,
+            Self::Daita(_)
+                | Self::Multihop(_)
+                | Self::MultihopEntry(_)
+                | Self::Obfuscation(_)
+                | Self::QuantumResistant(_)
+                | Self::TunnelMode(_)
+        )
     }
 
     pub fn apply(&self, cfg: &mut Config) {
@@ -37,6 +52,8 @@ impl SettingUpdate {
             Self::Obfuscation(mode) => cfg.tunnel.obfuscation = mode.clone(),
             Self::QuantumResistant(state) => cfg.tunnel.quantum_resistant = *state,
             Self::TunnelMode(mode) => cfg.tunnel.tunnel_mode = mode.clone(),
+            Self::InterfaceName(name) => cfg.tunnel.interface_name = name.clone(),
+            Self::Provider(provider) => cfg.provider = provider.clone(),
         }
     }
 
@@ -46,16 +63,14 @@ impl SettingUpdate {
 
     pub fn success_message(&self) -> &'static str {
         match self.effect() {
-            SettingEffect::ListenerOnly => {
-                "Setting saved. Restart the daemon to apply the new listener bind/port."
-            }
+            SettingEffect::NextStart => "Setting saved. Restart the daemon to apply it.",
             SettingEffect::TunnelReconnect => "Setting updated.",
         }
     }
 }
 
 enum SettingEffect {
-    ListenerOnly,
+    NextStart,
     TunnelReconnect,
 }
 
@@ -112,4 +127,5 @@ pub struct StatusInfo {
     pub obfuscation: ObfuscationMode,
     pub quantum_resistant: bool,
     pub tunnel_mode: TunnelMode,
+    pub provider: Provider,
 }

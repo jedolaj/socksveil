@@ -41,10 +41,10 @@ jobs:
         shell: bash
         run: |
           target=$(rustc -vV | sed -n 's/^host: //p')
-          archive="mullvad-proxy-${GITHUB_REF_NAME}-${target}.tar.gz"
-          directory="mullvad-proxy-${GITHUB_REF_NAME}-${target}"
+          archive="socksveil-${GITHUB_REF_NAME}-${target}.tar.gz"
+          directory="socksveil-${GITHUB_REF_NAME}-${target}"
           mkdir -p "package/$directory" dist
-          cp target/release/mullvad-proxy README.md LICENSE "package/$directory/"
+          cp target/release/socksveil README.md LICENSE "package/$directory/"
           tar -C package -czf "dist/$archive" "$directory"
           cd dist
           shasum -a 256 "$archive" > "$archive.sha256"

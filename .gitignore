@@ -1,2 +1,4 @@
 /target
 .DS_Store
+# build from before the rename
+/mullvad-proxy

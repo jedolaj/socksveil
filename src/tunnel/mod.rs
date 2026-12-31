@@ -40,7 +40,7 @@ pub fn have_root_privileges() -> bool {
 pub fn validate_tunnel_mode_privileges(mode: &TunnelMode) -> std::result::Result<(), String> {
     if tunnel_mode_requires_root(mode) && !have_root_privileges() {
         return Err(format!(
-            "Tunnel mode '{mode}' requires root. Run: sudo mullvad-proxy start"
+            "Tunnel mode '{mode}' requires root. Run: sudo socksveil start"
         ));
     }
     Ok(())
@@ -65,6 +65,8 @@ pub struct TunnelConfig {
     pub lwo: bool,
     pub shadowsocks_port_ranges: Vec<(u16, u16)>,
     pub udp2tcp_ports: Vec<u16>,
+    pub interface_name: Option<String>,
+    pub routing_table: Option<u32>,
 }
 
 pub enum TunnelStream {

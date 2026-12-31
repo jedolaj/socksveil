@@ -90,6 +90,15 @@ impl Daemon {
         connected
     }
 
+    /// No tunnel, or one that knows it has stopped carrying traffic.
+    pub(super) async fn tunnel_is_dead(tunnel: &SharedTunnel) -> bool {
+        tunnel
+            .read()
+            .await
+            .as_ref()
+            .is_none_or(|backend| !backend.is_alive())
+    }
+
     pub(super) async fn tunnel_is_healthy(tunnel: &SharedTunnel) -> bool {
         let backend = tunnel.read().await.clone();
         let Some(backend) = backend else {
@@ -123,7 +132,7 @@ impl Daemon {
                     anyhow::anyhow!(
                         "TUN tunnel failed: {e}. \
                          Hint: TUN mode requires root - run with sudo. \
-                         Or switch to userspace: mullvad-proxy set tunnel-mode userspace"
+                         Or switch to userspace: socksveil set tunnel-mode userspace"
                     )
                 }),
             TunnelMode::KernelWg => {
@@ -135,7 +144,7 @@ impl Daemon {
                             "Kernel WireGuard tunnel failed: {e}. \
                              Hint: kernel-wg requires root + wireguard-tools (wg). \
                              On macOS: brew install wireguard-tools wireguard-go. \
-                             Or switch to: mullvad-proxy set tunnel-mode tun"
+                             Or switch to: socksveil set tunnel-mode tun"
                         )
                     })
             }
@@ -175,7 +184,7 @@ impl Daemon {
                 let country = &config.tunnel.country;
                 let city = &config.tunnel.city;
                 if country.is_empty() {
-                    tracing::warn!("No country configured. Run: mullvad-proxy set country <code>");
+                    tracing::warn!("No country configured. Run: socksveil set country <code>");
                 } else {
                     tracing::warn!(
                         "No relay found for country={country} city={city} obfuscation={}",
@@ -240,6 +249,8 @@ impl Daemon {
             lwo: transport_relay.lwo,
             shadowsocks_port_ranges: relay_list.shadowsocks_port_ranges.clone(),
             udp2tcp_ports: relay_list.udp2tcp_ports.clone(),
+            interface_name: config.tunnel.interface_name.clone(),
+            routing_table: config.instance.routing_table,
         };
         let country = config.tunnel.country.clone();
         let city = config.tunnel.city.clone();

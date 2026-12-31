@@ -1,12 +1,12 @@
 [package]
-name = "mullvad-proxy"
+name = "socksveil"
 version = "0.1.1"
 edition = "2024"
 rust-version = "1.95.0"
 license = "GPL-3.0-only"
-description = "SOCKS5 proxy server routing traffic through Mullvad VPN"
-authors = ["J-O-A-B"]
-repository = "https://github.com/J-O-A-B/mullvad-proxy"
+description = "SOCKS5 proxy that routes app traffic through Mullvad or Obscura"
+authors = ["jedolaj"]
+repository = "https://github.com/jedolaj/mullvad-proxy"
 readme = "README.md"
 publish = false
 
@@ -59,6 +59,22 @@ rand = "0.9"
 crossbeam-queue = "0.3"
 dashmap = "6.1.0"
 libc = "0.2.184"
+
+# Obscura VPN (GPL-3.0). Protocol pieces follow obscuravpn-client.
+obscuravpn-api = { git = "https://github.com/Sovereign-Engineering/obscuravpn-api.git", rev = "87d0d9c5a3bf49966eaa8c4840176c3a0c01a52e" }
+quinn = "0.11.11"
+boringtun = { git = "https://github.com/Sovereign-Engineering/boringtun.git", package = "neptun", rev = "ff3b5555b5b1c4f85ae23d8d4aaf00bea2cd2bf0" }
+etherparse = "0.17"
+futures = "0.3"
+socket2 = "0.6"
+static_assertions = "1"
+strum = { version = "0.27", features = ["derive"] }
+tokio-rustls = "0.26"
+uuid = { version = "1", features = ["v4"] }
+
+# obscuravpn-api's reqwest fork needs this SO_MARK patch. It does not propagate on its own.
+[patch.crates-io]
+hyper-util = { git = "https://github.com/Sovereign-Engineering/hyper-util", rev = "f2659bd55b85bf524abac9ab0ce4951bb67077b9" }
 
 [profile.release]
 opt-level = 3

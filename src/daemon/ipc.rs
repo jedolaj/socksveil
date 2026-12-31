@@ -1,5 +1,5 @@
 use super::Daemon;
-use crate::config::Config;
+use crate::config::{Config, Provider};
 use crate::ipc::protocol::{IpcRequest, IpcResponse, SettingUpdate};
 
 impl Daemon {
@@ -34,10 +34,11 @@ impl Daemon {
         {
             return IpcResponse::Error(format!(
                 "{message}. Restart daemon with sudo, \
-                 or use: mullvad-proxy set tunnel-mode userspace"
+                 or use: socksveil set tunnel-mode userspace"
             ));
         }
-        let reconnect = update.reconnect_required();
+        let ignored = self.provider == Provider::Obscura && update.is_mullvad_only();
+        let reconnect = update.reconnect_required() && !ignored;
         self.update_config(reconnect, move |config| update.apply(config))
             .await
     }
@@ -50,7 +51,8 @@ impl Daemon {
             }
             IpcRequest::GetStatus => {
                 let tunnel_state = self.state.get();
-                let config = self.config.read().await;
+                let mut config = self.config.read().await.clone();
+                config.provider = self.provider.clone();
                 IpcResponse::Status(Self::status_info(&config, &tunnel_state))
             }
             IpcRequest::Set(update) => self.handle_set_update(update).await,

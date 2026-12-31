@@ -1,10 +1,11 @@
 pub mod state;
 
 mod ipc;
+mod obscura;
 mod status;
 mod tunnel;
 
-use crate::config::Config;
+use crate::config::{Config, Provider};
 use crate::ipc::server;
 use crate::tunnel::SharedTunnel;
 use anyhow::{Context, Result};
@@ -17,9 +18,92 @@ const HEALTH_CHECK_INTERVAL: Duration = Duration::from_secs(30);
 const RECONNECT_BACKOFF_INITIAL: Duration = Duration::from_secs(5);
 const RECONNECT_BACKOFF_MAX: Duration = Duration::from_secs(5 * 60);
 
+/// When to probe the tunnel next, shared by both providers' loops.
+struct HealthSchedule {
+    next: tokio::time::Instant,
+    backoff: Duration,
+    failures: u8,
+}
+
+impl HealthSchedule {
+    fn new() -> Self {
+        Self {
+            next: tokio::time::Instant::now() + HEALTH_CHECK_INTERVAL,
+            backoff: RECONNECT_BACKOFF_INITIAL,
+            failures: 0,
+        }
+    }
+
+    /// The tunnel is healthy or was just rebuilt.
+    fn succeeded(&mut self) {
+        *self = Self::new();
+    }
+
+    fn reconnect_failed(&mut self) {
+        tracing::warn!(
+            "Reconnect failed; retrying in {} seconds",
+            self.backoff.as_secs()
+        );
+        self.next = tokio::time::Instant::now() + self.backoff;
+        self.backoff = (self.backoff * 2).min(RECONNECT_BACKOFF_MAX);
+    }
+
+    /// Records a failed probe. Returns true when it is time to reconnect.
+    fn probe_failed(&mut self, tunnel_is_dead: bool) -> bool {
+        self.failures = self.failures.saturating_add(1);
+        if tunnel_is_dead || self.failures >= 3 {
+            return true;
+        }
+        tracing::warn!(
+            "Tunnel health probe failed ({}/3); retrying before reconnect",
+            self.failures
+        );
+        self.next = tokio::time::Instant::now() + HEALTH_CHECK_INTERVAL;
+        false
+    }
+
+    fn record(&mut self, reconnected: bool) {
+        if reconnected {
+            self.succeeded();
+        } else {
+            self.reconnect_failed();
+        }
+    }
+}
+
+/// SIGINT and SIGTERM, registered up front so none is lost while connecting.
+struct StopSignals {
+    #[cfg(unix)]
+    interrupt: tokio::signal::unix::Signal,
+    #[cfg(unix)]
+    terminate: tokio::signal::unix::Signal,
+}
+
+impl StopSignals {
+    fn new() -> Result<Self> {
+        Ok(Self {
+            #[cfg(unix)]
+            interrupt: tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?,
+            #[cfg(unix)]
+            terminate: tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?,
+        })
+    }
+
+    async fn recv(&mut self) {
+        #[cfg(unix)]
+        tokio::select! {
+            _ = self.interrupt.recv() => tracing::info!("Received SIGINT"),
+            _ = self.terminate.recv() => tracing::info!("Received SIGTERM"),
+        }
+        #[cfg(not(unix))]
+        let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
 struct ReconnectContext<'a> {
     api_handle: &'a mullvad_api::rest::MullvadRestHandle,
     account_number: &'a str,
+    config: &'a Config,
     device: &'a mut Option<crate::account::DeviceData>,
 }
 
@@ -29,6 +113,8 @@ struct ServiceTasks {
 }
 
 pub struct Daemon {
+    /// Fixed at startup; changing the provider needs a restart.
+    provider: Provider,
     pub config: Arc<RwLock<Config>>,
     pub state: DaemonState,
     shutdown_tx: tokio::sync::broadcast::Sender<()>,
@@ -42,6 +128,7 @@ impl Daemon {
         let (reconnect_tx, reconnect_rx) = tokio::sync::mpsc::channel(1);
         (
             Self {
+                provider: config.provider.clone(),
                 config: Arc::new(RwLock::new(config)),
                 state,
                 shutdown_tx,
@@ -57,11 +144,15 @@ impl Daemon {
     ) -> Result<()> {
         tracing::info!("Daemon started");
         self.log_startup_config().await;
+        if self.provider == Provider::Obscura {
+            return self.run_obscura(reconnect_rx).await;
+        }
 
         let account_number = self.require_account_number().await?;
+        let config = self.config.read().await.clone();
         let api_handle = Self::initialize_api_handle().await?;
         Self::verify_account(&api_handle, &account_number).await;
-        let mut device = Self::ensure_device(&api_handle, &account_number).await;
+        let mut device = Self::ensure_device(&api_handle, &account_number, &config).await;
         let mut relay_rx = self.spawn_relay_updater(api_handle.clone()).await;
 
         let tunnel: SharedTunnel = Arc::new(RwLock::new(None));
@@ -78,6 +169,7 @@ impl Daemon {
         let reconnect_context = ReconnectContext {
             api_handle: &api_handle,
             account_number: &account_number,
+            config: &config,
             device: &mut device,
         };
         let main_result = self
@@ -108,7 +200,8 @@ impl Daemon {
     async fn log_startup_config(&self) {
         let config = self.config.read().await;
         tracing::info!(
-            "Config: daita={} multihop={} quantum_resistant={} obfuscation={} country={} city={}",
+            "Config: provider={} daita={} multihop={} quantum_resistant={} obfuscation={} country={} city={}",
+            config.provider,
             config.tunnel.daita,
             config.tunnel.multihop,
             config.tunnel.quantum_resistant,
@@ -122,7 +215,7 @@ impl Daemon {
         let config = self.config.read().await;
         match &config.account.account_number {
             Some(num) if !num.is_empty() => Ok(num.clone()),
-            _ => anyhow::bail!("No account configured. Run: mullvad-proxy account login <number>"),
+            _ => anyhow::bail!("No account configured. Run: socksveil account login <number>"),
         }
     }
 
@@ -155,8 +248,9 @@ impl Daemon {
     async fn ensure_device(
         api_handle: &mullvad_api::rest::MullvadRestHandle,
         account_number: &str,
+        config: &Config,
     ) -> Option<crate::account::DeviceData> {
-        match crate::account::ensure_device(api_handle, account_number).await {
+        match crate::account::ensure_device(api_handle, account_number, config).await {
             Ok(device) => {
                 tracing::info!(
                     "Using device: {} ({}) IPv4={} IPv6={}",
@@ -294,13 +388,11 @@ impl Daemon {
         tasks: &mut ServiceTasks,
     ) -> Result<()> {
         let mut shutdown_rx = self.shutdown_tx.subscribe();
-        let mut next_health_check = tokio::time::Instant::now() + HEALTH_CHECK_INTERVAL;
-        let mut reconnect_backoff = RECONNECT_BACKOFF_INITIAL;
-        let mut health_failures = 0u8;
+        let mut signals = StopSignals::new()?;
+        let mut health = HealthSchedule::new();
         loop {
             tokio::select! {
-                _ = tokio::signal::ctrl_c() => {
-                    tracing::info!("Received SIGINT");
+                _ = signals.recv() => {
                     let _ = self.shutdown_tx.send(());
                     break;
                 }
@@ -321,33 +413,21 @@ impl Daemon {
                     if reconnect.device.is_none() {
                         *reconnect.device = Self::ensure_device(
                             reconnect.api_handle,
-                            reconnect.account_number
+                            reconnect.account_number,
+                            reconnect.config,
                         ).await;
                     }
-                    if self.reconnect_tunnel(&tunnel, reconnect.device.as_ref(), list.as_ref()).await {
-                        reconnect_backoff = RECONNECT_BACKOFF_INITIAL;
-                        health_failures = 0;
-                        next_health_check = tokio::time::Instant::now() + HEALTH_CHECK_INTERVAL;
-                    } else {
-                        next_health_check = tokio::time::Instant::now() + reconnect_backoff;
-                        reconnect_backoff = (reconnect_backoff * 2).min(RECONNECT_BACKOFF_MAX);
-                    }
+                    let reconnected = self
+                        .reconnect_tunnel(&tunnel, reconnect.device.as_ref(), list.as_ref())
+                        .await;
+                    health.record(reconnected);
                 }
-                _ = tokio::time::sleep_until(next_health_check) => {
+                _ = tokio::time::sleep_until(health.next) => {
                     if Self::tunnel_is_healthy(&tunnel).await {
-                        health_failures = 0;
-                        reconnect_backoff = RECONNECT_BACKOFF_INITIAL;
-                        next_health_check = tokio::time::Instant::now() + HEALTH_CHECK_INTERVAL;
+                        health.succeeded();
                         continue;
                     }
-
-                    health_failures = health_failures.saturating_add(1);
-                    let tunnel_missing = tunnel.read().await.is_none();
-                    if !tunnel_missing && health_failures < 3 {
-                        tracing::warn!(
-                            "Tunnel health probe failed ({health_failures}/3); retrying before reconnect"
-                        );
-                        next_health_check = tokio::time::Instant::now() + HEALTH_CHECK_INTERVAL;
+                    if !health.probe_failed(Self::tunnel_is_dead(&tunnel).await) {
                         continue;
                     }
 
@@ -358,21 +438,14 @@ impl Daemon {
                     if reconnect.device.is_none() {
                         *reconnect.device = Self::ensure_device(
                             reconnect.api_handle,
-                            reconnect.account_number
+                            reconnect.account_number,
+                            reconnect.config,
                         ).await;
                     }
-                    if self.reconnect_tunnel(&tunnel, reconnect.device.as_ref(), list.as_ref()).await {
-                        health_failures = 0;
-                        reconnect_backoff = RECONNECT_BACKOFF_INITIAL;
-                        next_health_check = tokio::time::Instant::now() + HEALTH_CHECK_INTERVAL;
-                    } else {
-                        tracing::warn!(
-                            "Automatic reconnect failed; retrying in {} seconds",
-                            reconnect_backoff.as_secs()
-                        );
-                        next_health_check = tokio::time::Instant::now() + reconnect_backoff;
-                        reconnect_backoff = (reconnect_backoff * 2).min(RECONNECT_BACKOFF_MAX);
-                    }
+                    let reconnected = self
+                        .reconnect_tunnel(&tunnel, reconnect.device.as_ref(), list.as_ref())
+                        .await;
+                    health.record(reconnected);
                 }
                 result = &mut tasks.proxy => {
                     return Err(task_exit_error("proxy", result));
@@ -386,7 +459,7 @@ impl Daemon {
     }
 }
 
-fn task_exit_error(
+pub(super) fn task_exit_error(
     name: &str,
     result: std::result::Result<Result<()>, tokio::task::JoinError>,
 ) -> anyhow::Error {

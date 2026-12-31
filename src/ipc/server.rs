@@ -1,6 +1,6 @@
 use super::protocol::{IpcRequest, IpcResponse};
 use super::socket_path;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use std::future::Future;
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -94,6 +94,9 @@ pub fn bind_listener() -> Result<UnixListener> {
     }
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
+        if std::fs::symlink_metadata(parent)?.file_type().is_symlink() {
+            anyhow::bail!("runtime directory {} is a symlink", parent.display());
+        }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -101,7 +104,8 @@ pub fn bind_listener() -> Result<UnixListener> {
         }
     }
 
-    let listener = UnixListener::bind(&path)?;
+    let listener = UnixListener::bind(&path)
+        .with_context(|| format!("binding control socket {}", path.display()))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

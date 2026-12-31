@@ -7,7 +7,7 @@
 
 set -euo pipefail
 
-BIN="./target/release/mullvad-proxy"
+BIN="./target/release/socksveil"
 
 # Check binary exists
 if [[ ! -f "$BIN" ]]; then
@@ -51,7 +51,7 @@ test_relay_selection() {
     # Start daemon briefly to capture relay selection log
     local logfile
     logfile=$(mktemp)
-    RUST_LOG="mullvad_proxy=info" $BIN daemon >"$logfile" 2>&1 &
+    RUST_LOG="socksveil=info" $BIN daemon >"$logfile" 2>&1 &
     local pid=$!
     sleep 3
     

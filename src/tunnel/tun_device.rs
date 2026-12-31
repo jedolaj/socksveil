@@ -110,11 +110,11 @@ impl TunTunnel {
             .up();
 
         #[cfg(target_os = "macos")]
-        tun_config.tun_name("utun99");
+        tun_config.tun_name(config.interface_name.as_deref().unwrap_or("utun99"));
 
         #[cfg(target_os = "linux")]
         {
-            tun_config.tun_name("mvproxy0");
+            tun_config.tun_name(config.interface_name.as_deref().unwrap_or("socksveil0"));
             tun_config.platform_config(|p| {
                 p.ensure_root_privileges(true);
             });
@@ -165,7 +165,14 @@ impl TunTunnel {
             .await
             .context("Failed to build gotatun device")?;
 
-        if let Err(e) = setup_interface_routes(&tun_name, tunnel_ipv4, transport_endpoint).await {
+        if let Err(e) = setup_interface_routes(
+            &tun_name,
+            tunnel_ipv4,
+            transport_endpoint,
+            config.routing_table,
+        )
+        .await
+        {
             tracing::warn!("Failed to set up TUN routes: {e}. Proxy may need manual route config.");
         }
 
@@ -198,25 +205,42 @@ impl TunTunnel {
 #[async_trait]
 impl TunnelBackend for TunTunnel {
     async fn tcp_connect(&self, addr: SocketAddr) -> TunnelResult<TunnelStream> {
-        kernel_net::tcp_connect(self.tunnel_ip, addr, "TUN (kernel)")
+        kernel_net::tcp_connect(self.tunnel_ip, addr, "TUN (kernel)", Some(&self.tun_name))
             .await
             .map_err(TunnelError::classify_tcp)
     }
 
     async fn udp_bind(&self, local_port: Option<u16>) -> TunnelResult<TunnelUdpSocket> {
-        Ok(kernel_net::udp_bind(self.tunnel_ip, local_port, "TUN (kernel)").await?)
+        Ok(kernel_net::udp_bind(
+            self.tunnel_ip,
+            local_port,
+            "TUN (kernel)",
+            Some(&self.tun_name),
+        )
+        .await?)
     }
 
     async fn dns_resolve(&self, hostname: &str) -> TunnelResult<std::net::IpAddr> {
         let dns_server: SocketAddr = (crate::tunnel::MULLVAD_DNS_SERVER, 53).into();
-        Ok(kernel_net::dns_resolve(self.tunnel_ip, dns_server, hostname, "TUN").await?)
+        Ok(kernel_net::dns_resolve(
+            self.tunnel_ip,
+            dns_server,
+            hostname,
+            "TUN",
+            Some(&self.tun_name),
+        )
+        .await?)
     }
 
     async fn disconnect(&self) -> TunnelResult<()> {
         tracing::info!("TUN tunnel disconnect: tearing down routes");
-        if let Err(e) =
-            teardown_interface_routes(&self.tun_name, self.tunnel_ip, self.config.peer_endpoint)
-                .await
+        if let Err(e) = teardown_interface_routes(
+            &self.tun_name,
+            self.tunnel_ip,
+            self.config.peer_endpoint,
+            self.config.routing_table,
+        )
+        .await
         {
             tracing::warn!("Failed to tear down TUN routes: {e}");
         }

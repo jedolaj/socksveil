@@ -4,7 +4,17 @@ use std::fmt;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 
-fn write_private_file(path: &std::path::Path, contents: &[u8]) -> Result<()> {
+pub(crate) fn write_private_file(path: &Path, contents: &[u8]) -> Result<()> {
+    // As root we may be writing inside a user's home, where a planted symlink could
+    // redirect the write. Ordinary users may symlink their own config.
+    #[cfg(unix)]
+    let follow_symlinks = unsafe { libc::geteuid() } != 0;
+    #[cfg(not(unix))]
+    let follow_symlinks = true;
+    write_private(path, contents, follow_symlinks)
+}
+
+fn write_private(path: &Path, contents: &[u8], follow_symlinks: bool) -> Result<()> {
     #[cfg(unix)]
     {
         use std::io::Write;
@@ -15,13 +25,34 @@ fn write_private_file(path: &std::path::Path, contents: &[u8]) -> Result<()> {
             .create(true)
             .truncate(true)
             .mode(0o600)
+            .custom_flags(if follow_symlinks { 0 } else { libc::O_NOFOLLOW })
             .open(path)?;
         file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
         file.write_all(contents)?;
     }
     #[cfg(not(unix))]
-    std::fs::write(path, contents)?;
+    {
+        let _ = follow_symlinks;
+        std::fs::write(path, contents)?;
+    }
     Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum Provider {
+    #[default]
+    Mullvad,
+    Obscura,
+}
+
+impl fmt::Display for Provider {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Provider::Mullvad => write!(f, "mullvad"),
+            Provider::Obscura => write!(f, "obscura"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default, clap::ValueEnum)]
@@ -107,6 +138,19 @@ fn default_relay_update_interval_hours() -> u64 {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct AccountConfig {
     pub account_number: Option<String>,
+    /// Obscura account number, stored without spaces or dashes.
+    #[serde(default)]
+    pub obscura_account_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct InstanceConfig {
+    /// Path to the local credentials for this Mullvad device.
+    pub device_file: Option<PathBuf>,
+    /// Directory containing the IPC socket for this proxy instance.
+    pub runtime_dir: Option<PathBuf>,
+    /// Linux policy-routing table used by kernel-backed tunnels.
+    pub routing_table: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -144,6 +188,8 @@ pub struct TunnelSettings {
     pub quantum_resistant: bool,
     #[serde(default)]
     pub tunnel_mode: TunnelMode,
+    #[serde(default)]
+    pub interface_name: Option<String>,
 }
 
 impl Default for TunnelSettings {
@@ -157,6 +203,7 @@ impl Default for TunnelSettings {
             obfuscation: ObfuscationMode::default(),
             quantum_resistant: default_quantum_resistant(),
             tunnel_mode: TunnelMode::default(),
+            interface_name: None,
         }
     }
 }
@@ -178,6 +225,8 @@ impl Default for RelayConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct Config {
     #[serde(default)]
+    pub provider: Provider,
+    #[serde(default)]
     pub account: AccountConfig,
     #[serde(default)]
     pub proxy: ProxyConfig,
@@ -185,6 +234,8 @@ pub struct Config {
     pub tunnel: TunnelSettings,
     #[serde(default)]
     pub relay: RelayConfig,
+    #[serde(default)]
+    pub instance: InstanceConfig,
     #[serde(skip)]
     path: Option<PathBuf>,
 }
@@ -195,13 +246,13 @@ impl Config {
             .filter(|value| !value.is_empty())
             .map(PathBuf::from)
         {
-            return path.join("mullvad-proxy");
+            return path.join("socksveil");
         }
         if let Some(home) = dirs::home_dir() {
-            return home.join(home_dir).join("mullvad-proxy");
+            return home.join(home_dir).join("socksveil");
         }
         tracing::warn!("{missing_message}; falling back to temporary directory");
-        std::env::temp_dir().join("mullvad-proxy")
+        std::env::temp_dir().join("socksveil")
     }
 
     pub fn config_dir() -> PathBuf {
@@ -212,8 +263,122 @@ impl Config {
         )
     }
 
+    /// Moves settings and keys saved under the project's former name.
+    pub fn migrate_legacy_dir() {
+        let new = Self::config_dir();
+        let old = new.with_file_name("mullvad-proxy");
+        if new.exists() || !old.is_dir() {
+            return;
+        }
+        match std::fs::rename(&old, &new) {
+            Ok(()) => eprintln!("Moved settings from {} to {}", old.display(), new.display()),
+            Err(error) => eprintln!("Could not move {}: {error}", old.display()),
+        }
+    }
+
     pub fn config_path() -> PathBuf {
         Self::config_dir().join("config.toml")
+    }
+
+    fn absolute_path(path: &Path) -> PathBuf {
+        let joined = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            std::env::current_dir()
+                .map(|dir| dir.join(path))
+                .unwrap_or_else(|_| path.to_path_buf())
+        };
+        // Drops `.` segments, so `./work.toml` and `work.toml` are the same instance.
+        joined.components().collect()
+    }
+
+    fn uses_default_path(&self) -> bool {
+        let path = self
+            .path
+            .as_deref()
+            .map(Self::absolute_path)
+            .unwrap_or_else(Self::config_path);
+        Self::absolute_path(&path) == Self::absolute_path(&Self::config_path())
+    }
+
+    fn instance_key(&self) -> Option<String> {
+        if self.uses_default_path()
+            && self.instance.device_file.is_none()
+            && self.instance.runtime_dir.is_none()
+        {
+            return None;
+        }
+        let path = self.path.clone().unwrap_or_else(Self::config_path);
+        let mut key_source = Self::absolute_path(&path).to_string_lossy().into_owned();
+        if let Some(device_file) = &self.instance.device_file {
+            key_source.push('\0');
+            key_source
+                .push_str(&Self::absolute_path(&self.resolve_path(device_file)).to_string_lossy());
+        }
+        if let Some(runtime_dir) = &self.instance.runtime_dir {
+            key_source.push('\0');
+            key_source
+                .push_str(&Self::absolute_path(&self.resolve_path(runtime_dir)).to_string_lossy());
+        }
+        // FNV-1a: stable across builds and short enough for a Unix socket path.
+        let hash = key_source
+            .bytes()
+            .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+                (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+            });
+        Some(format!("{hash:016x}"))
+    }
+
+    fn resolve_path(&self, path: &Path) -> PathBuf {
+        let text = path.to_string_lossy();
+        if (text == "~" || text.starts_with("~/"))
+            && let Some(home) = dirs::home_dir()
+        {
+            return if text == "~" {
+                home
+            } else {
+                home.join(text.trim_start_matches("~/"))
+            };
+        }
+        if path.is_absolute() {
+            return path.to_path_buf();
+        }
+        if let Some(config_path) = &self.path
+            && let Some(parent) = config_path.parent()
+        {
+            return parent.join(path);
+        }
+        Self::absolute_path(path)
+    }
+
+    pub fn device_path(&self) -> PathBuf {
+        self.instance
+            .device_file
+            .as_deref()
+            .map(|path| self.resolve_path(path))
+            .unwrap_or_else(|| Self::config_dir().join("device.json"))
+    }
+
+    pub fn obscura_key_path(&self) -> PathBuf {
+        self.device_path().with_file_name("obscura-key.json")
+    }
+
+    /// Gives each custom config its own process control socket and log file.
+    pub fn instance_runtime_dir(&self) -> Option<PathBuf> {
+        self.instance
+            .runtime_dir
+            .as_deref()
+            .map(|path| self.resolve_path(path))
+            .or_else(|| {
+                self.instance_key()
+                    .map(|key| Self::cache_dir().join("instances").join(key).join("run"))
+            })
+    }
+
+    pub fn instance_cache_dir(&self) -> PathBuf {
+        self.instance_key()
+            .map(|key| Self::cache_dir().join("instances").join(key))
+            .unwrap_or_else(Self::cache_dir)
     }
 
     pub fn load_from(path: &Path) -> Result<Self> {
@@ -272,6 +437,8 @@ mod tests {
         assert_eq!(config.tunnel.obfuscation, ObfuscationMode::Auto);
         assert!(!config.tunnel.quantum_resistant);
         assert!(config.account.account_number.is_none());
+        assert!(config.account.obscura_account_id.is_none());
+        assert_eq!(config.provider, Provider::Mullvad);
     }
 
     #[test]
@@ -285,7 +452,7 @@ mod tests {
     #[test]
     fn custom_path_is_preserved_when_saving() {
         let path = std::env::temp_dir().join(format!(
-            "mullvad-proxy-config-custom-{}.toml",
+            "socksveil-config-custom-{}.toml",
             std::process::id()
         ));
         let _ = std::fs::remove_file(&path);
@@ -297,6 +464,60 @@ mod tests {
         let saved = Config::load_from(&path).expect("reload custom config");
         assert_eq!(saved.tunnel.country, "se");
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn custom_configs_have_distinct_instance_paths() {
+        let first = Config::load_from(Path::new("./socksveil-first.toml"))
+            .expect("load first custom config");
+        let second = Config::load_from(Path::new("./socksveil-second.toml"))
+            .expect("load second custom config");
+
+        assert_ne!(first.instance_runtime_dir(), second.instance_runtime_dir());
+        assert_ne!(first.instance_cache_dir(), second.instance_cache_dir());
+        assert_eq!(
+            first.device_path(),
+            Config::config_dir().join("device.json")
+        );
+    }
+
+    #[test]
+    fn instance_paths_are_short_and_ignore_path_spelling() {
+        let dotted = Config::load_from(Path::new("./some/deeply/nested/profile/work.toml"))
+            .expect("load dotted path");
+        let plain = Config::load_from(Path::new("some/deeply/nested/profile/work.toml"))
+            .expect("load plain path");
+
+        assert_eq!(dotted.instance_cache_dir(), plain.instance_cache_dir());
+        let key = dotted.instance_cache_dir();
+        assert_eq!(key.file_name().map(|name| name.len()), Some(16));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_file_can_refuse_to_follow_a_symlink() {
+        let dir = std::env::temp_dir().join(format!("nofollow-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create test dir");
+        let target = dir.join("target");
+        let link = dir.join("link");
+        std::fs::write(&target, b"keep").expect("create target");
+        std::os::unix::fs::symlink(&target, &link).expect("create symlink");
+
+        assert!(write_private(&link, b"overwritten", false).is_err());
+        assert_eq!(std::fs::read(&target).expect("read target"), b"keep");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn device_file_is_resolved_relative_to_config() {
+        let config_path = Path::new("./profiles/se.toml");
+        let mut config = Config::load_from(config_path).expect("load custom config");
+        config.instance.device_file = Some(PathBuf::from("device.json"));
+
+        assert_eq!(
+            config.device_path(),
+            PathBuf::from("./profiles/device.json")
+        );
     }
 
     #[test]
@@ -314,6 +535,8 @@ port = 9050
         assert_eq!(config.tunnel.obfuscation, ObfuscationMode::Auto);
         assert!(!config.tunnel.quantum_resistant);
         assert!(config.account.account_number.is_none());
+        assert!(config.account.obscura_account_id.is_none());
+        assert_eq!(config.provider, Provider::Mullvad);
     }
 
     #[cfg(unix)]
@@ -322,7 +545,7 @@ port = 9050
         use std::os::unix::fs::PermissionsExt;
 
         let path = std::env::temp_dir().join(format!(
-            "mullvad-proxy-config-permissions-{}",
+            "socksveil-config-permissions-{}",
             std::process::id()
         ));
         std::fs::write(&path, b"old").expect("create test file");

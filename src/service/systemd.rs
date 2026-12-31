@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 
-const SERVICE_NAME: &str = "mullvad-proxy";
-const SERVICE_PATH: &str = "/etc/systemd/system/mullvad-proxy.service";
+const SERVICE_NAME: &str = "socksveil";
+const SERVICE_PATH: &str = "/etc/systemd/system/socksveil.service";
 
 fn escape_systemd_path(path: &str) -> String {
     let escaped = path
@@ -25,7 +25,7 @@ pub fn install(config_path: Option<&std::path::Path>) -> Result<()> {
         .unwrap_or_default();
     let unit = format!(
         r#"[Unit]
-Description=Mullvad SOCKS5 Proxy
+Description=socksveil SOCKS5 proxy
 After=network-online.target
 Wants=network-online.target
 
@@ -34,14 +34,14 @@ Type=simple
 ExecStart={exe_escaped}{config_arg} daemon
 Restart=on-failure
 RestartSec=5
-Environment=MULLVAD_PROXY_RUNTIME_DIR=/run/mullvad-proxy
-Environment=XDG_RUNTIME_DIR=/run/mullvad-proxy
-RuntimeDirectory=mullvad-proxy
+Environment=SOCKSVEIL_RUNTIME_DIR=/run/socksveil
+Environment=XDG_RUNTIME_DIR=/run/socksveil
+RuntimeDirectory=socksveil
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=read-only
-ReadWritePaths=/root/.config/mullvad-proxy /root/.cache/mullvad-proxy /run/mullvad-proxy
+ReadWritePaths=/root/.config/socksveil /root/.cache/socksveil /run/socksveil
 
 [Install]
 WantedBy=multi-user.target

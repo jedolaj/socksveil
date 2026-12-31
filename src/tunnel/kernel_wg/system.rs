@@ -37,14 +37,15 @@ pub(super) async fn create_wg_interface(
     peer_endpoint: SocketAddr,
     tunnel_ipv4: Ipv4Addr,
     preshared_key: Option<&[u8; 32]>,
+    requested_name: Option<&str>,
 ) -> Result<String> {
-    let key_path = write_secret_temp_file("mvproxy_wg_key", private_key_b64.as_bytes())
+    let key_path = write_secret_temp_file("socksveil_wg_key", private_key_b64.as_bytes())
         .context("failed to write WG private key to temp file")?;
 
     let psk_path = if let Some(psk) = preshared_key {
         let psk_b64 = base64_encode(psk);
         Some(
-            write_secret_temp_file("mvproxy_wg_psk", psk_b64.as_bytes())
+            write_secret_temp_file("socksveil_wg_psk", psk_b64.as_bytes())
                 .context("failed to write WG PSK to temp file")?,
         )
     } else {
@@ -68,7 +69,8 @@ pub(super) async fn create_wg_interface(
 
     #[cfg(target_os = "linux")]
     {
-        let iface_name = "mullvad-proxy0".to_string();
+        const DEFAULT_INTERFACE: &str = "socksveil-wg0";
+        let iface_name = requested_name.unwrap_or(DEFAULT_INTERFACE).to_string();
 
         if crate::command_util::run_cmd_async("which", &["wg"])
             .await
@@ -84,6 +86,13 @@ pub(super) async fn create_wg_interface(
             .await
             .is_ok()
         {
+            // Only our own default name is safe to remove; a chosen name may be someone else's.
+            if iface_name != DEFAULT_INTERFACE {
+                bail!(
+                    "interface {iface_name} already exists. Remove it yourself \
+                     (ip link del {iface_name}) or choose another interface name"
+                );
+            }
             tracing::warn!("Removing stale kernel WireGuard interface {iface_name}");
             crate::command_util::run_cmd_async("ip", &["link", "del", &iface_name]).await?;
         }
@@ -137,7 +146,7 @@ pub(super) async fn create_wg_interface(
         }
 
         let output = tokio::process::Command::new("wireguard-go")
-            .arg("utun")
+            .arg(requested_name.unwrap_or("utun"))
             .output()
             .await
             .context("failed to execute wireguard-go")?;
@@ -189,6 +198,7 @@ pub(super) async fn create_wg_interface(
             peer_endpoint,
             tunnel_ipv4,
             preshared_key,
+            requested_name,
             endpoint_str,
             tunnel_ip_str,
             key_path_str,
